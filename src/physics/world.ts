@@ -3,7 +3,14 @@
  * Built from the exact same dimensions as the 3D scene meshes.
  */
 
-import { type Aabb, type Vec3, clamp, intersectSegmentAabb, pointInAabb } from './math';
+import {
+  type Aabb,
+  type Vec3,
+  clamp,
+  intersectSegmentAabb,
+  pointInAabb,
+  resolveCircleAabbXZ,
+} from './math';
 
 export type ColliderTag = 'wall' | 'prop' | 'shelter_roof' | 'door' | 'floor';
 
@@ -93,7 +100,11 @@ export class PhysicsWorld {
    * Computes the walkable floor height under (x, z) near `currentY`.
    * Handles multi-level platforms and smooth ramp interpolation.
    */
-  sampleFloorHeight(x: number, z: number, currentY: number): { y: number; surface: FloorPlatform['surface'] } {
+  sampleFloorHeight(
+    x: number,
+    z: number,
+    currentY: number,
+  ): { y: number; surface: FloorPlatform['surface'] } {
     const maxStepUp = 0.9;
     let rampCandidate: { y: number; diff: number } | null = null;
 
@@ -125,7 +136,6 @@ export class PhysicsWorld {
     }
 
     if (rampCandidate) {
-      // On a ramp: only let a floor win if the floor is strictly higher than the ramp (e.g., reaching top landing)
       if (floorCandidate && floorCandidate.y >= rampCandidate.y - 0.02) {
         return floorCandidate;
       }
@@ -140,10 +150,90 @@ export class PhysicsWorld {
   }
 
   /**
+   * Resolves horizontal circle-vs-AABB collisions for any moving character
+   * (player capsule or Director automaton) at (pos.x, pos.y, pos.z).
+   */
+  resolveHorizontalCylinder(
+    pos: Vec3,
+    radius: number,
+    height: number,
+    canPassDoor?: (doorId: string) => boolean,
+  ): boolean {
+    const minY = pos.y + 0.14;
+    const maxY = pos.y + height - 0.04;
+    let anyPush = false;
+
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+      for (const c of this.colliders) {
+        if (!c.enabled) continue;
+        if (c.doorId && canPassDoor && canPassDoor(c.doorId)) continue;
+        if (maxY <= c.box.minY || minY >= c.box.maxY) continue;
+        const push = resolveCircleAabbXZ(pos.x, pos.z, radius, c.box);
+        if (push) {
+          pos.x += push.pushX;
+          pos.z += push.pushZ;
+          moved = true;
+          anyPush = true;
+        }
+      }
+      if (!moved) break;
+    }
+    return anyPush;
+  }
+
+  /**
+   * Checks whether a thick corridor of `radius` and `height` between `from` and `to`
+   * on compatible elevation is completely clear of enabled colliders.
+   */
+  hasWalkableCorridor(
+    from: Vec3,
+    to: Vec3,
+    radius: number,
+    height: number,
+    canPassDoor?: (doorId: string) => boolean,
+  ): boolean {
+    // Do not shortcut across large elevation jumps unless connected by a continuous floor/ramp
+    if (Math.abs(from.y - to.y) > 0.9) return false;
+
+    const dx = to.x - from.x;
+    const dz = to.z - from.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 1e-4) return true;
+
+    const nx = (-dz / dist) * radius * 0.92;
+    const nz = (dx / dist) * radius * 0.92;
+    const yMidLow = Math.min(from.y, to.y) + 0.35;
+    const yMidHigh = Math.max(from.y, to.y) + height - 0.1;
+
+    for (const off of [-1, 0, 1]) {
+      for (const testY of [yMidLow, yMidHigh]) {
+        const p1: Vec3 = { x: from.x + nx * off, y: testY, z: from.z + nz * off };
+        const p2: Vec3 = { x: to.x + nx * off, y: testY, z: to.z + nz * off };
+        for (const c of this.colliders) {
+          if (!c.enabled) continue;
+          if (c.doorId && canPassDoor && canPassDoor(c.doorId)) continue;
+          const hit = intersectSegmentAabb(p1, p2, c.box);
+          if (hit !== null && hit > 0.001 && hit < 0.999) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
    * Checks whether there is vertical ceiling clearance for a capsule of height `targetHeight`
    * standing at (x, feetY, z) with radius `radius`.
    */
-  hasHeadClearance(x: number, feetY: number, z: number, radius: number, targetHeight: number): boolean {
+  hasHeadClearance(
+    x: number,
+    feetY: number,
+    z: number,
+    radius: number,
+    targetHeight: number,
+  ): boolean {
     const checkBox: Aabb = {
       minX: x - radius * 0.85,
       maxX: x + radius * 0.85,
@@ -182,6 +272,23 @@ export class PhysicsWorld {
       if (!c.enabled || !c.blocksVision) continue;
       const hit = intersectSegmentAabb(from, to, c.box);
       if (hit !== null && hit > 0.001 && hit < 0.999) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * True if an interaction ray between `eyePos` and `targetPos` is NOT blocked by a solid wall
+   * or closed door (ignores `prop` station pedestals and target door itself).
+   */
+  hasInteractionLineOfSight(eyePos: Vec3, targetPos: Vec3, targetDoorId?: string): boolean {
+    for (const c of this.colliders) {
+      if (!c.enabled) continue;
+      if (c.tag !== 'wall' && c.tag !== 'door') continue;
+      if (targetDoorId && c.doorId === targetDoorId) continue;
+      const hit = intersectSegmentAabb(eyePos, targetPos, c.box);
+      if (hit !== null && hit > 0.01 && hit < 0.96) {
         return false;
       }
     }

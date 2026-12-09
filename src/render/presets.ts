@@ -1,6 +1,6 @@
 /**
  * Three rendering quality presets (low / medium / high), adaptive resolution scaler,
- * and QA `?renderScale=...` override.
+ * dynamic proximity light budget, and QA `?renderScale=...` override.
  */
 
 import { type Engine } from '@babylonjs/core/Engines/engine';
@@ -10,8 +10,9 @@ import { type QualityPreset } from '../core/settings';
 export interface RenderPresetProfile {
   readonly id: QualityPreset;
   readonly label: string;
-  readonly baseScaling: number; // hardwareScalingLevel (higher = lower res)
+  readonly baseScaling: number;
   readonly fogEnd: number;
+  /** Number of closest sector PointLights dynamically active around the camera each frame. */
   readonly maxPointLights: number;
   readonly targetFrameMs: number;
 }
@@ -20,16 +21,16 @@ export const RENDER_PRESETS: Record<QualityPreset, RenderPresetProfile> = {
   low: {
     id: 'low',
     label: 'Bas (Compatibilité)',
-    baseScaling: 1.5,
-    fogEnd: 46,
-    maxPointLights: 2,
+    baseScaling: 1.45,
+    fogEnd: 52,
+    maxPointLights: 3,
     targetFrameMs: 28,
   },
   medium: {
     id: 'medium',
     label: 'Moyen (Équilibré)',
-    baseScaling: 1.15,
-    fogEnd: 68,
+    baseScaling: 1.1,
+    fogEnd: 74,
     maxPointLights: 4,
     targetFrameMs: 22,
   },
@@ -37,14 +38,14 @@ export const RENDER_PRESETS: Record<QualityPreset, RenderPresetProfile> = {
     id: 'high',
     label: 'Élevé (Atmosphère)',
     baseScaling: 1.0,
-    fogEnd: 92,
-    maxPointLights: 10,
+    fogEnd: 96,
+    maxPointLights: 6,
     targetFrameMs: 18,
   },
 };
 
 export class AdaptiveResolutionController {
-  private currentScaling = 1.15;
+  private currentScaling = 1.1;
   private emaFrameMs = 16.6;
   private adjustCooldown = 0;
 
@@ -58,7 +59,6 @@ export class AdaptiveResolutionController {
   ): void {
     const profile = RENDER_PRESETS[preset];
     if (forcedRenderScale !== null) {
-      // renderScale=0.1 -> hardwareScalingLevel = 1 / 0.1 = 10
       this.currentScaling = Math.max(0.5, Math.min(12, 1 / forcedRenderScale));
     } else {
       this.currentScaling = profile.baseScaling;
@@ -69,8 +69,8 @@ export class AdaptiveResolutionController {
       scene.fogMode = 0;
     } else {
       scene.fogMode = 3; // FOGMODE_LINEAR
-      scene.fogStart = blackoutModifier ? 4 : 10;
-      scene.fogEnd = blackoutModifier ? profile.fogEnd * 0.55 : profile.fogEnd;
+      scene.fogStart = blackoutModifier ? 5 : 12;
+      scene.fogEnd = blackoutModifier ? profile.fogEnd * 0.58 : profile.fogEnd;
     }
   }
 
@@ -94,7 +94,10 @@ export class AdaptiveResolutionController {
       this.currentScaling = Math.min(2.2, Math.round((this.currentScaling + 0.15) * 100) / 100);
       engine.setHardwareScalingLevel(this.currentScaling);
       this.adjustCooldown = 1.5;
-    } else if (this.emaFrameMs < profile.targetFrameMs - 4 && this.currentScaling > profile.baseScaling) {
+    } else if (
+      this.emaFrameMs < profile.targetFrameMs - 4 &&
+      this.currentScaling > profile.baseScaling
+    ) {
       this.currentScaling = Math.max(
         profile.baseScaling,
         Math.round((this.currentScaling - 0.1) * 100) / 100,

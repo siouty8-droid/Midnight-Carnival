@@ -56,7 +56,8 @@ export class AudioEngine {
   private listenerPos: Vec3 = { x: 0, y: 1.6, z: 0 };
   private playedCount = 0;
 
-  // Continuous ambience & tension oscillators
+  // Continuous ambience & tension oscillators + shared zero-GC noise buffer
+  private whiteNoiseBuffer: AudioBuffer | null = null;
   private tensionOsc: OscillatorNode | null = null;
   private tensionGain: GainNode | null = null;
   private windGain: GainNode | null = null;
@@ -102,6 +103,15 @@ export class AudioEngine {
   private setupContinuousBeds(): void {
     if (!this.ctx || !this.buses.music || !this.buses.ambience) return;
 
+    // Reusable 2-second white noise buffer for zero-allocation footsteps & SFX bursts
+    const whiteLen = this.ctx.sampleRate * 2;
+    const whiteBuf = this.ctx.createBuffer(1, whiteLen, this.ctx.sampleRate);
+    const whiteData = whiteBuf.getChannelData(0);
+    for (let i = 0; i < whiteLen; i++) {
+      whiteData[i] = Math.random() * 2 - 1;
+    }
+    this.whiteNoiseBuffer = whiteBuf;
+
     // Subtle low tension drone modulated by Director proximity/chase/Final Bell
     const osc = this.ctx.createOscillator();
     const filter = this.ctx.createBiquadFilter();
@@ -124,7 +134,7 @@ export class AudioEngine {
     const data = buf.getChannelData(0);
     let last = 0;
     for (let i = 0; i < len; i++) {
-      const white = Math.random() * 2 - 1;
+      const white = whiteData[i];
       last = (last + 0.02 * white) / 1.02;
       data[i] = last * 1.4;
     }
@@ -245,33 +255,84 @@ export class AudioEngine {
 
     switch (recipe) {
       case 'step_asphalt_1':
-      case 'step_asphalt_2':
       case 'step_concrete_1':
+        this.playNoiseBurst(0.055, 510, 0.12, 'sfx', pos, physics);
+        break;
+      case 'step_asphalt_2':
       case 'step_concrete_2':
-        this.playNoiseBurst(0.055, 520, 0.12, 'sfx', pos, physics);
+        this.playNoiseBurst(0.055, 575, 0.115, 'sfx', pos, physics);
         break;
       case 'step_wood_1':
+        this.playTone(132, 0.06, 'triangle', 0.14, 'sfx', pos, physics);
+        this.playNoiseBurst(0.035, 720, 0.05, 'sfx', pos, physics);
+        break;
       case 'step_wood_2':
-        this.playTone(135, 0.06, 'triangle', 0.14, 'sfx', pos, physics);
+        this.playTone(144, 0.06, 'triangle', 0.14, 'sfx', pos, physics);
+        this.playNoiseBurst(0.035, 780, 0.05, 'sfx', pos, physics);
         break;
       case 'step_metal_1':
       case 'step_metal_2':
-        this.playTone(340, 0.08, 'square', 0.08, 'sfx', pos, physics);
-        this.playNoiseBurst(0.05, 1400, 0.09, 'sfx', pos, physics);
+        this.playTone(recipe === 'step_metal_1' ? 332 : 356, 0.08, 'square', 0.08, 'sfx', pos, physics);
+        this.playNoiseBurst(0.05, 1420, 0.09, 'sfx', pos, physics);
         break;
       case 'step_water_1':
       case 'step_water_2':
-        this.playNoiseBurst(0.11, 1100, 0.16, 'sfx', pos, physics);
+        this.playNoiseBurst(0.11, recipe === 'step_water_1' ? 1060 : 1210, 0.16, 'sfx', pos, physics);
+        break;
+      case 'step_crouch_1':
+        this.playNoiseBurst(0.045, 340, 0.055, 'sfx', pos, physics);
+        break;
+      case 'step_sprint_1':
+        this.playTone(92, 0.055, 'sine', 0.13, 'sfx', pos, physics);
+        this.playNoiseBurst(0.06, 640, 0.15, 'sfx', pos, physics);
+        break;
+      case 'jump_launch':
+        this.playTone(112, 0.07, 'triangle', 0.11, 'sfx', pos, physics);
+        this.playTone(176, 0.08, 'sine', 0.09, 'sfx', pos, physics, 0.025);
+        this.playNoiseBurst(0.06, 620, 0.08, 'sfx', pos, physics);
+        break;
+      case 'jump_land':
+        this.playTone(76, 0.09, 'sine', 0.16, 'sfx', pos, physics);
+        this.playNoiseBurst(0.08, 460, 0.14, 'sfx', pos, physics);
+        break;
+      case 'stamina_gasp':
+        this.playNoiseBurst(0.22, 740, 0.09, 'voice');
+        this.playNoiseBurst(0.28, 490, 0.07, 'voice', undefined, undefined, 0.24);
+        break;
+      case 'crouch_cloth':
+        this.playNoiseBurst(0.075, 1320, 0.055, 'sfx');
         break;
       case 'director_step_l':
       case 'director_step_r':
         this.playSpatialTone(recipe === 'director_step_l' ? 78 : 84, 0.14, 'sawtooth', 0.24, 'sfx', pos ?? this.listenerPos, physics);
         this.playNoiseBurst(0.08, 680, 0.16, 'sfx', pos, physics);
         break;
+      case 'director_gear_whir':
+        this.playTone(285, 0.11, 'sawtooth', 0.09, 'sfx', pos, physics);
+        this.playTone(430, 0.09, 'triangle', 0.08, 'sfx', pos, physics, 0.06);
+        this.playNoiseBurst(0.14, 1850, 0.07, 'sfx', pos, physics);
+        break;
       case 'director_alert':
+        this.playTone(220, 0.32, 'sawtooth', 0.19, 'music');
+        this.playTone(233.08, 0.38, 'sawtooth', 0.15, 'music');
+        break;
       case 'director_chase_sting':
-        this.playTone(220, 0.32, 'sawtooth', 0.2, 'music');
-        this.playTone(233.08, 0.4, 'sawtooth', 0.16, 'music');
+        this.playTone(55, 0.45, 'sine', 0.24, 'music');
+        this.playTone(220, 0.35, 'sawtooth', 0.2, 'music');
+        this.playTone(311.13, 0.42, 'sawtooth', 0.17, 'music', undefined, undefined, 0.03);
+        break;
+      case 'director_search_hum':
+        this.playTone(116.54, 0.32, 'triangle', 0.12, 'sfx', pos, physics);
+        this.playTone(174.61, 0.28, 'sine', 0.09, 'sfx', pos, physics, 0.05);
+        break;
+      case 'director_baton_tap':
+        this.playTone(1240, 0.05, 'triangle', 0.14, 'sfx', pos, physics);
+        this.playTone(2080, 0.035, 'sine', 0.1, 'sfx', pos, physics, 0.015);
+        break;
+      case 'director_capture':
+        this.playTone(65.41, 0.65, 'sawtooth', 0.28, 'music');
+        this.playTone(92.5, 0.55, 'sawtooth', 0.22, 'music');
+        this.playNoiseBurst(0.32, 420, 0.22, 'sfx');
         break;
       case 'pickup':
         this.playTone(520, 0.09, 'triangle', 0.16, 'sfx', pos, physics);
@@ -279,18 +340,38 @@ export class AudioEngine {
         break;
       case 'drop':
         this.playTone(190, 0.09, 'triangle', 0.16, 'sfx', pos, physics);
+        this.playNoiseBurst(0.06, 390, 0.09, 'sfx', pos, physics);
+        break;
+      case 'swap_item':
+        this.playTone(340, 0.07, 'triangle', 0.14, 'sfx', pos, physics);
+        this.playTone(660, 0.1, 'sine', 0.14, 'sfx', pos, physics, 0.055);
+        this.playNoiseBurst(0.06, 1100, 0.07, 'sfx', pos, physics);
+        break;
+      case 'slot_select':
+        this.playTone(740, 0.035, 'sine', 0.085, 'ui');
         break;
       case 'paper':
-        this.playNoiseBurst(0.14, 1800, 0.11, 'sfx');
+      case 'notebook_open':
+        this.playNoiseBurst(recipe === 'notebook_open' ? 0.16 : 0.14, recipe === 'notebook_open' ? 1520 : 1800, 0.11, 'sfx');
         break;
       case 'cassette':
         this.playTone(640, 0.12, 'sine', 0.16, 'sfx', pos, physics);
         this.playTone(880, 0.18, 'triangle', 0.14, 'sfx', pos, physics, 0.08);
         break;
+      case 'cassette_hiss':
+        this.playNoiseBurst(0.35, 2400, 0.05, 'voice');
+        break;
       case 'door_unlock':
       case 'safe_open':
         this.playTone(280, 0.11, 'square', 0.12, 'sfx', pos, physics);
         this.playTone(440, 0.16, 'triangle', 0.15, 'sfx', pos, physics, 0.09);
+        break;
+      case 'safe_click':
+        this.playTone(960, 0.03, 'square', 0.09, 'sfx', pos, physics);
+        break;
+      case 'door_locked':
+        this.playTone(148, 0.065, 'square', 0.12, 'sfx', pos, physics);
+        this.playTone(134, 0.075, 'square', 0.11, 'sfx', pos, physics, 0.08);
         break;
       case 'gate_open':
       case 'gate_close':
@@ -339,10 +420,16 @@ export class AudioEngine {
       case 'flashlight_off':
         this.playTone(recipe === 'flashlight_on' ? 920 : 620, 0.04, 'square', 0.09, 'sfx');
         break;
+      case 'keypad_ok':
+        this.playTone(587.33, 0.08, 'sine', 0.13, 'ui');
+        this.playTone(880, 0.12, 'triangle', 0.13, 'ui', undefined, undefined, 0.07);
+        break;
       case 'keypad_err':
         this.playTone(170, 0.2, 'sawtooth', 0.15, 'ui');
         break;
       case 'keypad_beep':
+        this.playTone(680, 0.045, 'sine', 0.1, 'ui');
+        break;
       case 'ui_click':
       default:
         this.playTone(580, 0.055, 'sine', 0.11, 'ui');
@@ -460,16 +547,21 @@ export class AudioEngine {
     bus: AudioBusName,
     pos?: Vec3,
     physics?: PhysicsWorld,
+    delaySec = 0,
   ): void {
-    if (!this.ctx || !this.buses[bus]) return;
-    const now = this.ctx.currentTime;
-    const frames = Math.max(128, Math.floor(this.ctx.sampleRate * duration));
-    const buf = this.ctx.createBuffer(1, frames, this.ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < frames; i++) ch[i] = Math.random() * 2 - 1;
+    if (!this.ctx || !this.buses[bus] || !this.whiteNoiseBuffer) return;
+    const now = this.ctx.currentTime + delaySec;
 
     const src = this.ctx.createBufferSource();
-    src.buffer = buf;
+    src.buffer = this.whiteNoiseBuffer;
+    const bufDur = this.whiteNoiseBuffer.duration;
+    const sliceLen = duration + 0.02;
+    let offset = 0;
+    if (sliceLen < bufDur - 0.05) {
+      offset = Math.random() * (bufDur - sliceLen - 0.02);
+    } else {
+      src.loop = true;
+    }
 
     const walls = pos && physics ? physics.countSoundObstacles(this.listenerPos, pos) : 0;
     const filter = this.ctx.createBiquadFilter();
@@ -498,8 +590,8 @@ export class AudioEngine {
       g.connect(this.buses[bus]!);
     }
 
-    src.start(now);
-    src.stop(now + duration + 0.02);
+    src.start(now, offset);
+    src.stop(now + sliceLen);
   }
 
   getStats(): AudioStats {

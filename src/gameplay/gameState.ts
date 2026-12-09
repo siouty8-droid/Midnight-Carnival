@@ -462,7 +462,7 @@ export class GameplayState {
       hint: this.backupNoteRead
         ? `Code secours registres : ${this.seedData.codes.recordsBackup}`
         : 'Code de secours pour le coffre des registres',
-      pos: { x: 30, y: -3.0, z: 4 },
+      pos: { x: 28.4, y: -3.0, z: 4.0 },
       holdDuration: 0,
       canInteract: true,
     });
@@ -623,7 +623,7 @@ export class GameplayState {
             ? `Cycle Cyclone actif (${Math.ceil(this.cycloneTimer)} s restantes)`
             : 'Relancer un cycle Cyclone Express (45 s)',
       hint: 'Ouvre la galerie supérieure pendant 45 secondes',
-      pos: { x: -21.5, y: 1.2, z: 30.8 },
+      pos: { x: -18.4, y: 1.2, z: 34.2 },
       holdDuration: canLaunchCycle ? 0.9 : 0,
       canInteract: canLaunchCycle,
     });
@@ -635,7 +635,7 @@ export class GameplayState {
         kind: 'mechanism',
         label: 'Abaisser le frein de secours du Cyclone (Maintenir E)',
         hint: 'Ouvre la descente vers la route',
-        pos: { x: -39.5, y: 4.3, z: 42.5 },
+        pos: { x: -39.5, y: 4.3, z: 43.4 },
         holdDuration: 0.85,
         canInteract: true,
       });
@@ -673,7 +673,7 @@ export class GameplayState {
             ? 'Installer Bobine dans la Grande Roue (Maintenir E)'
             : `Moteur de la Grande Roue (${count}/2 : Batterie + Bobine)`,
         hint: 'Récupérer Batterie et Bobine dans le coffre électrique du Dispatch',
-        pos: { x: 9.2, y: 1.1, z: 25 },
+        pos: { x: 9.5, y: 1.1, z: 25.8 },
         holdDuration: canBat || canCoil ? 1.1 : 0,
         canInteract: canBat || canCoil,
       });
@@ -728,7 +728,7 @@ export class GameplayState {
         kind: 'attraction',
         label: 'Actionner les Miroirs (ouvre les coulisses vers l’Atelier)',
         hint: 'Raccourci bruyant — attire le Directeur',
-        pos: { x: -30, y: 1.2, z: 11 },
+        pos: { x: -28.2, y: 1.2, z: 11.2 },
         holdDuration: 0.7,
         canInteract: true,
       });
@@ -740,7 +740,7 @@ export class GameplayState {
         kind: 'attraction',
         label: 'Lever le rideau du Théâtre (ouvre le passage des costumes)',
         hint: 'Raccourci vers le Parvis — attire le Directeur',
-        pos: { x: -28, y: 1.2, z: -10 },
+        pos: { x: -28, y: 1.2, z: -10.1 },
         holdDuration: 0.7,
         canInteract: true,
       });
@@ -752,7 +752,7 @@ export class GameplayState {
         kind: 'attraction',
         label: 'Activer les Pompes de Laguna (ouvre le corridor)',
         hint: 'Raccourci vers la Grande Roue — attire le Directeur',
-        pos: { x: 22, y: 1.2, z: 22 },
+        pos: { x: 22, y: 1.2, z: 19.8 },
         holdDuration: 0.8,
         canInteract: true,
       });
@@ -761,8 +761,10 @@ export class GameplayState {
     return list;
   }
 
-  /** Finds the best aimed interactable within 2.25 m of player eye position. */
+  /** Finds the best aimed interactable within 2.25 m of player eye position (blocked by walls/closed doors). */
   findTargetedInteractable(eyePos: Vec3, lookDir: Vec3): InteractableTarget | null {
+    if (this.gondola.active) return null;
+
     const candidates = this.getAllInteractables();
     let best: InteractableTarget | null = null;
     let bestScore = Infinity;
@@ -775,9 +777,12 @@ export class GameplayState {
       const dy = (target.pos.y - eyePos.y) / Math.max(0.001, d);
       const dz = (target.pos.z - eyePos.z) / Math.max(0.001, d);
       const dot = dx * lookDir.x + dy * lookDir.y + dz * lookDir.z;
-      // Generous aim cone (~55 deg) when close, tighter at max reach
       const minDot = d < 1.1 ? 0.35 : 0.62;
       if (dot < minDot) continue;
+
+      // Never allow grabbing or activating through solid walls or closed doors
+      const doorId = target.kind === 'door' ? target.id : undefined;
+      if (!this.physics.hasInteractionLineOfSight(eyePos, target.pos, doorId)) continue;
 
       const score = d - dot * 1.1;
       if (score < bestScore) {
@@ -790,12 +795,19 @@ export class GameplayState {
 
   /** Executes an interaction (instant or completed hold). */
   executeInteract(targetId: string, playerFeetPos: Vec3): boolean {
+    if (this.gondola.active) return false;
+    const groundedDropPos: Vec3 = {
+      x: playerFeetPos.x,
+      y: this.physics.sampleFloorHeight(playerFeetPos.x, playerFeetPos.z, playerFeetPos.y).y,
+      z: playerFeetPos.z,
+    };
+
     // 1. World item pickup / swap
     const itemEnt = this.worldItems.find((w) => w.uid === targetId && w.inWorld && w.revealed);
     if (itemEnt) {
-      const res = pickupWorldItem(this.inventory, itemEnt, this.worldItems, playerFeetPos);
+      const res = pickupWorldItem(this.inventory, itemEnt, this.worldItems, groundedDropPos);
       const spec = ITEM_CATALOG[res.picked];
-      this.callbacks.onSound?.('pickup', itemEnt.pos);
+      this.callbacks.onSound?.(res.swappedOut ? 'swap_item' : 'pickup', itemEnt.pos);
       this.callbacks.onSubtitle?.(
         res.swappedOut
           ? `${spec.name} récupéré (échangé contre ${ITEM_CATALOG[res.swappedOut].name}).`
@@ -1221,9 +1233,15 @@ export class GameplayState {
   }
 
   dropSelected(playerFeetPos: Vec3): ItemCategory | null {
-    const dropped = dropSelectedItem(this.inventory, this.worldItems, playerFeetPos);
+    if (this.gondola.active) return null;
+    const groundedPos: Vec3 = {
+      x: playerFeetPos.x,
+      y: this.physics.sampleFloorHeight(playerFeetPos.x, playerFeetPos.z, playerFeetPos.y).y,
+      z: playerFeetPos.z,
+    };
+    const dropped = dropSelectedItem(this.inventory, this.worldItems, groundedPos);
     if (dropped) {
-      this.callbacks.onSound?.('drop', playerFeetPos);
+      this.callbacks.onSound?.('drop', groundedPos);
       this.callbacks.onSubtitle?.(`${ITEM_CATALOG[dropped].name} posé au sol.`, 2);
     }
     return dropped;

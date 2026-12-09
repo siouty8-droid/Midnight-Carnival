@@ -131,11 +131,11 @@ export function solveRouteConstructively(
       if (!interactAt('door_office', { x: -5.5, y: 0, z: -29 }, 0, 'Ouvrir bureau des guichets')) {
         return failPlan(route, 'door_office failed');
       }
-      if (!interactAt('note_office', { x: -10.5, y: 0, z: -29 }, 0, 'Lire 1re moitié code Portail')) {
+      if (!interactAt('note_office', { x: -10.2, y: 0, z: -29 }, 0, 'Lire 1re moitié code Portail')) {
         return failPlan(route, 'note_office failed');
       }
       // 3. Open Records Safe with key (2nd half)
-      if (!interactAt('safe_records', { x: 10, y: 0, z: -29 }, 0.6, 'Ouvrir coffre des registres')) {
+      if (!interactAt('safe_records', { x: 9.8, y: 0, z: -29 }, 0.6, 'Ouvrir coffre des registres')) {
         return failPlan(route, 'safe_records failed');
       }
       // 4. Pick up Fuse A (slot 0) & Fuse B (slot 1) via real 2-slot swaps!
@@ -152,7 +152,7 @@ export function solveRouteConstructively(
       if (
         !submitKeypadAt(
           'keypad_portal',
-          { x: -2.0, y: 0, z: -38.5 },
+          { x: -1.8, y: 0, z: -38.3 },
           seedData.codes.portalFull,
           'Saisir code Portail du Parvis',
         )
@@ -170,7 +170,7 @@ export function solveRouteConstructively(
       if (!pickupItem('badge_azur')) return failPlan(route, 'badge_azur unreachable');
       if (!pickupItem('manivelle')) return failPlan(route, 'manivelle unreachable');
       // 2. Read Illusions Note in Sector D (code for Workshop Keypad Safe)
-      if (!interactAt('note_illusions', { x: -36.5, y: 0, z: 8.5 }, 0, 'Lire billet des Illusions')) {
+      if (!interactAt('note_illusions', { x: -36.1, y: 0, z: 8.5 }, 0, 'Lire billet des Illusions')) {
         return failPlan(route, 'note_illusions failed');
       }
       // 3. Open Atelier main door with Azur badge
@@ -178,7 +178,7 @@ export function solveRouteConstructively(
         return failPlan(route, 'door_workshop failed');
       }
       // 4. Install Manivelle first (frees 1 slot!)
-      if (!interactAt('mech_conveyor', { x: -34, y: 0, z: 28.5 }, 1.1, 'Installer Manivelle')) {
+      if (!interactAt('mech_conveyor', { x: -34, y: 0, z: 28.4 }, 1.1, 'Installer Manivelle')) {
         return failPlan(route, 'install crank failed');
       }
       // 5. Open Workshop Keypad Safe with illusions code -> reveals Courroie
@@ -194,7 +194,7 @@ export function solveRouteConstructively(
       }
       // 6. Pick up Courroie & install into Conveyor
       if (!pickupItem('courroie')) return failPlan(route, 'courroie unreachable');
-      if (!interactAt('mech_conveyor', { x: -34, y: 0, z: 28.5 }, 1.1, 'Installer Courroie')) {
+      if (!interactAt('mech_conveyor', { x: -34, y: 0, z: 28.4 }, 1.1, 'Installer Courroie')) {
         return failPlan(route, 'install belt failed');
       }
       // 7. Pick up Levier in Operator Room & start Cyclone cycle (45s open gallery!)
@@ -202,7 +202,7 @@ export function solveRouteConstructively(
       if (
         !interactAt(
           'mech_cyclone_console',
-          { x: -21.5, y: 0, z: 29.5 },
+          { x: -18.6, y: 0, z: 32.8 },
           0.9,
           'Installer Levier & lancer cycle Cyclone',
         )
@@ -210,10 +210,10 @@ export function solveRouteConstructively(
         return failPlan(route, 'cyclone launch failed');
       }
       // 8. Climb Cyclone ramp, cross 45s open gallery, pull Emergency Brake, walk to Road Exit
-      if (!interactAt('mech_cyclone_brake', { x: -39.5, y: 3.2, z: 42.5 }, 0.85, 'Abaisser frein de secours')) {
+      if (!interactAt('mech_cyclone_brake', { x: -39.5, y: 3.2, z: 42.2 }, 0.85, 'Abaisser frein de secours')) {
         return failPlan(route, 'cyclone brake failed');
       }
-      const exitPos = { x: -44, y: 3.2, z: 42.5 };
+      const exitPos = { x: -44, y: 3.2, z: 42.2 };
       if (!walkTo(exitPos)) return failPlan(route, 'cyclone exit walk unreachable');
       steps.push({ kind: 'walk_exit', targetId: 'exit_cyclone', pos: exitPos, description: 'Sortir par le Cyclone' });
       gs.step(0.05, exitPos);
@@ -227,24 +227,24 @@ export function solveRouteConstructively(
       if (!interactAt('door_supervisor', { x: -4.5, y: 0, z: 22.5 }, 0, 'Ouvrir cabine superviseur')) {
         return failPlan(route, 'door_supervisor failed');
       }
-      if (!interactAt('mech_wheel_auth', { x: -9.5, y: 0, z: 22.5 }, 0.6, 'Autoriser la Grande Roue')) {
+      if (!interactAt('mech_wheel_auth', { x: -9.3, y: 0, z: 22.5 }, 0.6, 'Autoriser la Grande Roue')) {
         return failPlan(route, 'wheel auth failed');
       }
       // 3. Go to Dispatch (-1), flip power breaker, open Electrical Safe
-      if (!interactAt('mech_dispatch_power', { x: 39.8, y: -4, z: -2 }, 0.9, 'Enclencher disjoncteur Dispatch')) {
+      if (!interactAt('mech_dispatch_power', { x: 39.7, y: -4, z: -2 }, 0.9, 'Enclencher disjoncteur Dispatch')) {
         return failPlan(route, 'dispatch power failed');
       }
-      if (!interactAt('safe_electric', { x: 39.8, y: -4, z: 4.5 }, 0.8, 'Ouvrir coffre électrique')) {
+      if (!interactAt('safe_electric', { x: 39.7, y: -4, z: 4.8 }, 0.8, 'Ouvrir coffre électrique')) {
         return failPlan(route, 'safe_electric failed');
       }
       // 4. Pick up Batterie (slot 0) & Bobine (slot 1) via real 2-slot swaps!
       if (!pickupItem('batterie', 0)) return failPlan(route, 'batterie unreachable');
       if (!pickupItem('bobine', 1)) return failPlan(route, 'bobine unreachable');
       // 5. Return to Wheel Drive & install Batterie & Bobine one by one
-      if (!interactAt('mech_wheel_drive', { x: 8.5, y: 0, z: 25 }, 1.1, 'Installer Batterie')) {
+      if (!interactAt('mech_wheel_drive', { x: 8.2, y: 0, z: 25.4 }, 1.1, 'Installer Batterie')) {
         return failPlan(route, 'install battery failed');
       }
-      if (!interactAt('mech_wheel_drive', { x: 8.5, y: 0, z: 25 }, 1.1, 'Installer Bobine')) {
+      if (!interactAt('mech_wheel_drive', { x: 8.2, y: 0, z: 25.4 }, 1.1, 'Installer Bobine')) {
         return failPlan(route, 'install coil failed');
       }
       // 6. Climb Belvedere & board Gondola (12s transit)

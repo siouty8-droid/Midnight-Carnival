@@ -3,6 +3,7 @@
  * - Standing height: 1.75 m (eye 1.60 m), Crouched height: 1.05 m (eye 0.90 m), radius: 0.36 m.
  * - Sprint stamina starts full, drains in ~5.5 s, recovers in ~4.5 s.
  * - Under a low ceiling, posture remains crouched even after releasing Ctrl.
+ * - Smooth responsive ground acceleration/friction + landing/jump/exhaustion events for natural feel.
  */
 
 import { type Vec3, clamp, resolveCircleAabbXZ } from './math';
@@ -23,6 +24,10 @@ export const GRAVITY = 15.5;
 export const STAMINA_DRAIN_RATE = 1 / 5.5; // ~5.5s to empty
 export const STAMINA_RECOVERY_RATE = 1 / 4.5; // ~4.5s to full
 
+const GROUND_ACCEL = 58.0; // reaches walk/sprint speed smoothly in ~0.1s
+const GROUND_FRICTION = 42.0; // crisp speedrun stop without ice-sliding
+const AIR_ACCEL = 22.0;
+
 export interface MoveInput {
   forward: number; // -1..1
   strafe: number; // -1..1
@@ -38,7 +43,9 @@ export interface CapsuleModifiers {
 
 export interface CapsuleState {
   pos: Vec3; // feet position
+  velX: number;
   velY: number;
+  velZ: number;
   yaw: number;
   pitch: number;
   height: number;
@@ -54,12 +61,19 @@ export interface CapsuleState {
   horizontalSpeed: number;
   stepAccumulator: number;
   justStepped: boolean;
+  justJumped: boolean;
+  justLanded: boolean;
+  landingImpact: number;
+  justExhausted: boolean;
+  justCrouchToggled: boolean;
 }
 
 export function createCapsuleState(spawn: Vec3, yaw: number = 0): CapsuleState {
   return {
     pos: { x: spawn.x, y: spawn.y, z: spawn.z },
+    velX: 0,
     velY: 0,
+    velZ: 0,
     yaw,
     pitch: 0,
     height: STAND_HEIGHT,
@@ -75,6 +89,11 @@ export function createCapsuleState(spawn: Vec3, yaw: number = 0): CapsuleState {
     horizontalSpeed: 0,
     stepAccumulator: 0,
     justStepped: false,
+    justJumped: false,
+    justLanded: false,
+    landingImpact: 0,
+    justExhausted: false,
+    justCrouchToggled: false,
   };
 }
 
@@ -87,6 +106,15 @@ export function stepCapsule(
 ): void {
   const safeDt = clamp(dt, 0.0001, 0.05);
   state.justStepped = false;
+  state.justJumped = false;
+  state.justLanded = false;
+  state.landingImpact = 0;
+  state.justExhausted = false;
+  state.justCrouchToggled = false;
+
+  const wasCrouched = state.crouched;
+  const wasGrounded = state.grounded;
+  const preVelY = state.velY;
 
   // 1. Crouch & low-ceiling persistence check
   const canStand = world.hasHeadClearance(
@@ -107,15 +135,17 @@ export function stepCapsule(
     state.forcedCrouch = false;
   }
 
+  if (state.crouched !== wasCrouched) {
+    state.justCrouchToggled = true;
+  }
+
   state.height = state.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
   const targetEye = state.crouched ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT;
-  state.eyeHeight += (targetEye - state.eyeHeight) * Math.min(1, safeDt * 14);
+  state.eyeHeight += (targetEye - state.eyeHeight) * Math.min(1, safeDt * 15);
 
   // 2. Desired horizontal movement vector in world space
   const sinY = Math.sin(state.yaw);
   const cosY = Math.cos(state.yaw);
-  // Forward in Babylon left-handed coords with yaw=0 looking along +Z: (sin(yaw), 0, cos(yaw))
-  // Right is (cos(yaw), 0, -sin(yaw))
   let moveX = sinY * input.forward + cosY * input.strafe;
   let moveZ = cosY * input.forward - sinY * input.strafe;
   const moveLen = Math.hypot(moveX, moveZ);
@@ -135,6 +165,7 @@ export function stepCapsule(
     if (state.stamina <= 0) {
       state.exhausted = true;
       state.sprinting = false;
+      state.justExhausted = true;
     }
   } else {
     state.sprinting = false;
@@ -151,9 +182,25 @@ export function stepCapsule(
       : WALK_SPEED;
   const speed = baseSpeed * (modifiers.speedMultiplier ?? 1.0);
 
-  // 4. Horizontal integration with sub-steps to prevent tunneling
-  const dispX = moveX * speed * safeDt;
-  const dispZ = moveZ * speed * safeDt;
+  // 4. Smooth velocity acceleration & friction for natural, fluid locomotion
+  const targetVelX = moveX * speed;
+  const targetVelZ = moveZ * speed;
+  const accelRate = state.grounded ? (moving ? GROUND_ACCEL : GROUND_FRICTION) : AIR_ACCEL;
+  const dvX = targetVelX - state.velX;
+  const dvZ = targetVelZ - state.velZ;
+  const dvLen = Math.hypot(dvX, dvZ);
+  const maxDv = accelRate * safeDt;
+  if (dvLen <= maxDv || dvLen < 1e-5) {
+    state.velX = targetVelX;
+    state.velZ = targetVelZ;
+  } else {
+    state.velX += (dvX / dvLen) * maxDv;
+    state.velZ += (dvZ / dvLen) * maxDv;
+  }
+
+  // Horizontal integration with sub-steps to prevent tunneling
+  const dispX = state.velX * safeDt;
+  const dispZ = state.velZ * safeDt;
   const steps = Math.max(1, Math.ceil(Math.hypot(dispX, dispZ) / 0.16));
   const stepX = dispX / steps;
   const stepZ = dispZ / steps;
@@ -176,10 +223,17 @@ export function stepCapsule(
     }
   }
 
+  // Dampen velocity along wall normal if blocked against an obstacle
+  const actualDx = state.pos.x - prevX;
+  const actualDz = state.pos.z - prevZ;
+  state.velX = actualDx / safeDt;
+  state.velZ = actualDz / safeDt;
+
   // 5. Jump & vertical integration
   if (input.jump && state.grounded && !state.crouched) {
     state.velY = JUMP_VELOCITY;
     state.grounded = false;
+    state.justJumped = true;
   }
 
   const floorAfter = world.sampleFloorHeight(state.pos.x, state.pos.z, state.pos.y);
@@ -189,7 +243,6 @@ export function stepCapsule(
     state.velY -= GRAVITY * safeDt;
     const nextY = state.pos.y + state.velY * safeDt;
 
-    // Ceiling bump check when jumping
     if (state.velY > 0) {
       const clear = world.hasHeadClearance(
         state.pos.x,
@@ -205,6 +258,10 @@ export function stepCapsule(
       }
     } else if (nextY <= floorAfter.y) {
       state.pos.y = floorAfter.y;
+      if (!wasGrounded && preVelY < -1.5) {
+        state.justLanded = true;
+        state.landingImpact = clamp(-preVelY / 8.0, 0.15, 1.0);
+      }
       state.velY = 0;
       state.grounded = true;
     } else {
@@ -221,7 +278,7 @@ export function stepCapsule(
   const midPoint: Vec3 = { x: state.pos.x, y: state.pos.y + state.height * 0.5, z: state.pos.z };
   state.inShelterId = world.getShelterAt(midPoint);
 
-  const actualDist = Math.hypot(state.pos.x - prevX, state.pos.z - prevZ);
+  const actualDist = Math.hypot(actualDx, actualDz);
   state.horizontalSpeed = actualDist / safeDt;
 
   if (state.grounded && actualDist > 0.001) {
@@ -235,7 +292,7 @@ export function stepCapsule(
 }
 
 function resolveHorizontalCollisions(state: CapsuleState, world: PhysicsWorld): void {
-  const minY = state.pos.y + 0.14; // allow minor ramp lips
+  const minY = state.pos.y + 0.14;
   const maxY = state.pos.y + state.height - 0.04;
 
   for (let pass = 0; pass < 3; pass++) {

@@ -85,9 +85,11 @@ export class RunManager {
   private ghostSampleAcc = 0;
   activeGhost: GhostRecording | null = null;
 
-  // Run telemetry flags for secret achievements
+  // Run telemetry flags for achievements
   usedFlashlight = false;
   usedAttractions = 0;
+  usedCarousel = false;
+  usedShortcuts = 0;
   usedWorkshopDetour = false;
   usedBackupCode = false;
   hidInShelter = false;
@@ -121,6 +123,8 @@ export class RunManager {
 
     this.usedFlashlight = false;
     this.usedAttractions = 0;
+    this.usedCarousel = false;
+    this.usedShortcuts = 0;
     this.usedWorkshopDetour = false;
     this.usedBackupCode = false;
     this.hidInShelter = false;
@@ -172,6 +176,7 @@ export class RunManager {
     }
 
     if (this.introElapsed >= INTRO_DURATION_SEC || this.introSkipHold >= INTRO_SKIP_HOLD_SEC) {
+      this.introSkipHold = 0;
       if (this.cinemaPreviewOnly) {
         this.cinemaPreviewOnly = false;
         this.phase = 'menu';
@@ -248,6 +253,7 @@ export class RunManager {
     this.outcome = 'escaped';
     this.outroRoute = route;
     this.outroElapsed = 0;
+    this.introSkipHold = 0;
 
     const summary = this.finalizeResult('escaped', route, save, lore);
     if (this.config.mode === 'test_room' || this.config.mode === 'autopilot') {
@@ -258,12 +264,23 @@ export class RunManager {
     return summary;
   }
 
-  stepOutro(dt: number, skipKeyHeld: boolean): { finished: boolean } {
+  stepOutro(
+    dt: number,
+    skipKeyHeld: boolean,
+    explicitHeldSec?: number,
+  ): { finished: boolean } {
     this.outroElapsed += dt;
-    if (skipKeyHeld) this.introSkipHold += dt;
-    else this.introSkipHold = Math.max(0, this.introSkipHold - dt * 2);
+    if (skipKeyHeld) {
+      this.introSkipHold =
+        explicitHeldSec !== undefined
+          ? Math.max(this.introSkipHold + dt, explicitHeldSec)
+          : this.introSkipHold + dt;
+    } else {
+      this.introSkipHold = Math.max(0, this.introSkipHold - dt * 2);
+    }
 
     if (this.outroElapsed >= OUTRO_DURATION_SEC || this.introSkipHold >= INTRO_SKIP_HOLD_SEC) {
+      this.introSkipHold = 0;
       if (this.cinemaPreviewOnly) {
         this.cinemaPreviewOnly = false;
         this.phase = 'menu';
@@ -363,6 +380,8 @@ export class RunManager {
       finalBellTriggered: this.finalBellAnnounced,
       usedFlashlight: this.usedFlashlight,
       usedAttractions: this.usedAttractions,
+      usedCarousel: this.usedCarousel,
+      usedShortcuts: this.usedShortcuts,
       usedWorkshopDetour: this.usedWorkshopDetour,
       usedBackupCode: this.usedBackupCode,
       hidInShelter: this.hidInShelter,

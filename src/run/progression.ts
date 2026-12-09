@@ -100,6 +100,8 @@ export interface RunTelemetryForProgression {
   finalBellTriggered: boolean;
   usedFlashlight: boolean;
   usedAttractions: number;
+  usedCarousel?: boolean;
+  usedShortcuts?: number;
   usedWorkshopDetour: boolean;
   usedBackupCode: boolean;
   hidInShelter: boolean;
@@ -154,8 +156,8 @@ export function evaluateNewAchievements(
 
   check('cassette_first', t.cassettesOwnedCount >= 1);
   check('cassette_all', t.cassettesOwnedCount >= 8);
-  check('carousel_lure', t.usedAttractions > 0);
-  check('shortcuts_master', t.usedAttractions > 0);
+  check('carousel_lure', t.usedCarousel ?? t.usedAttractions > 0);
+  check('shortcuts_master', (t.usedShortcuts ?? t.usedAttractions) > 0);
   check('shelter_hide', t.hidInShelter);
 
   if (competitive && t.escaped && t.route) {

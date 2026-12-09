@@ -94,16 +94,23 @@ export class AutopilotRunner {
     };
   }
 
-  private computeWaypointsForCurrentStep(pos: Vec3, gameplay: GameplayState, nav: NavGraph): void {
+  private computeWaypointsForCurrentStep(
+    pos: Vec3,
+    gameplay: GameplayState,
+    nav: NavGraph,
+  ): void {
     const step = this.plan?.steps[this.stepIndex];
     if (!step) {
       this.waypoints = [];
       this.wpIndex = 0;
       return;
     }
+    const canPassDoor = (id: string) => Boolean(gameplay.doorsOpen[id]);
     const res = nav.findPath(pos, step.pos, {
-      canPassDoor: (id) => Boolean(gameplay.doorsOpen[id]),
+      canPassDoor,
       allowCrouch: true,
+      canShortcut: (a, b) =>
+        gameplay.physics.hasWalkableCorridor(a, b, 0.36, step.needCrouch ? 1.05 : 1.75, canPassDoor),
     });
     if (res.reachable && res.points.length > 0) {
       this.waypoints = res.points;

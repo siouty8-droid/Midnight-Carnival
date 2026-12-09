@@ -114,8 +114,16 @@ export class MidnightCarnivalApp {
   private lastFrameTs = performance.now();
   private navOverlayPath: Vec3[] = [];
   private cameraOrbitAngle = 0;
+  private cameraBobPhase = 0;
+  private cameraBobOffsetY = 0;
+  private cameraBobOffsetX = 0;
+  private cameraLandingDip = 0;
+  private cameraLandingVel = 0;
+  private cameraRoll = 0;
+  private cameraDynamicFovDeg = 75;
   private stepToggle = false;
   private directorStepToggle = false;
+  private directorWhirCooldown = 0;
   private resizeHandler: () => void;
   private keydownKeypadHandler: (e: KeyboardEvent) => void;
 
@@ -124,6 +132,7 @@ export class MidnightCarnivalApp {
     this.settings = loadSettings();
     this.save = loadSaveData();
     this.lore = loadLoreData();
+    this.cameraDynamicFovDeg = this.settings.fovDeg;
 
     // Initialize WebGL2-only Babylon Engine (gracefully handles software SwiftShader!)
     this.engine = new Engine(canvas, this.settings.qualityPreset === 'high', {
@@ -190,8 +199,12 @@ export class MidnightCarnivalApp {
 
     this.gameplay = new GameplayState(this.blueprint, this.physics, seedData, {
       onNoise: (ev) => {
-        if (ev.source === 'carousel' || ev.source === 'mirrors' || ev.source === 'theater' || ev.source === 'pumps') {
+        if (ev.source === 'carousel') {
           this.run.usedAttractions++;
+          this.run.usedCarousel = true;
+        } else if (ev.source === 'mirrors' || ev.source === 'theater' || ev.source === 'pumps') {
+          this.run.usedAttractions++;
+          this.run.usedShortcuts++;
         }
         this.director.notifyNoise(ev, (id) => Boolean(this.gameplay.doorsOpen[id]));
       },
@@ -216,6 +229,7 @@ export class MidnightCarnivalApp {
       onExitTriggered: (route) => {
         this.audio.play('gondola_arrive');
         this.input.exitPointerLock();
+        this.input.clearKeys();
         this.input.enabled = false;
         this.autopilot.stop();
         this.run.triggerEscape(route, this.save, this.lore);
@@ -250,8 +264,12 @@ export class MidnightCarnivalApp {
       onQuitToMenu: () => this.returnToMenu(),
       onUpdateSettings: (next) => this.applyNewSettings(next),
       onSubmitKeypad: (target, code) => {
-        if (target === 'safe_records') this.run.usedBackupCode = true;
-        return this.gameplay.submitKeypadCode(target, code);
+        const res = this.gameplay.submitKeypadCode(target, code);
+        if (res.ok) {
+          this.audio.play('keypad_ok');
+          if (target === 'safe_records') this.run.usedBackupCode = true;
+        }
+        return res;
       },
       onCloseModal: () => {
         this.input.modalOpen = false;
@@ -274,6 +292,7 @@ export class MidnightCarnivalApp {
       },
       onPlayCassetteVoice: (text) => {
         this.audio.ensureStarted();
+        this.audio.play('cassette_hiss');
         this.audio.speakFrench(text);
       },
       onStartRemap: (action) => {
@@ -410,6 +429,15 @@ export class MidnightCarnivalApp {
     }
 
     this.capsule = createCapsuleState(spawnPos, spawnYaw);
+    this.cameraBobPhase = 0;
+    this.cameraBobOffsetY = 0;
+    this.cameraBobOffsetX = 0;
+    this.cameraLandingDip = 0;
+    this.cameraLandingVel = 0;
+    this.cameraRoll = 0;
+    this.cameraDynamicFovDeg = this.settings.fovDeg;
+    this.camera.fov = (this.settings.fovDeg * Math.PI) / 180;
+    this.directorWhirCooldown = 0;
     this.flashlightOn = true;
     this.visuals.setFlashlightEnabled(true);
 
@@ -500,6 +528,7 @@ export class MidnightCarnivalApp {
   private applyNewSettings(next: GameSettings): void {
     this.settings = next;
     saveSettings(next);
+    this.cameraDynamicFovDeg = next.fovDeg;
     this.camera.fov = (next.fovDeg * Math.PI) / 180;
     this.audio.applySettings(next.audio, next.spatialMode);
     this.input.updateSettings(next);
@@ -544,7 +573,7 @@ export class MidnightCarnivalApp {
       this.ui.toggleJournal();
       this.input.modalOpen = this.ui.hasNonPausingModal();
       if (this.input.modalOpen) this.input.exitPointerLock();
-      this.audio.play('paper');
+      this.audio.play('notebook_open');
       return;
     }
 
@@ -565,8 +594,13 @@ export class MidnightCarnivalApp {
       this.audio.play(this.flashlightOn ? 'flashlight_on' : 'flashlight_off');
     } else if (action === 'interact') {
       const target = this.getCurrentLookTarget();
-      if (target && target.canInteract && target.holdDuration === 0) {
-        this.gameplay.executeInteract(target.id, this.capsule.pos);
+      if (target) {
+        if (target.canInteract && target.holdDuration === 0) {
+          this.gameplay.executeInteract(target.id, this.capsule.pos);
+        } else if (!target.canInteract) {
+          this.audio.play('door_locked', target.pos, this.physics);
+          this.ui.showSubtitle(target.hint, 2.2);
+        }
       }
     }
   }
@@ -594,7 +628,6 @@ export class MidnightCarnivalApp {
     const rawFrameMs = now - this.lastFrameTs;
     this.lastFrameTs = now;
     const realDt = clamp(rawFrameMs / 1000, 0.001, 0.25);
-    const dt = clamp(rawFrameMs / 1000, 0.001, 0.05);
 
     this.frameTimesMs.push(rawFrameMs);
     if (this.frameTimesMs.length > 60) this.frameTimesMs.shift();
@@ -618,6 +651,7 @@ export class MidnightCarnivalApp {
     if (this.run.phase === 'menu') {
       // Atmospheric slow sweeping camera over the illuminated nocturnal Carousel & Parvis
       this.cameraOrbitAngle += realDt * 0.12;
+      this.camera.fov = (this.settings.fovDeg * Math.PI) / 180;
       this.camera.position.set(
         Math.sin(this.cameraOrbitAngle) * 18,
         8.5,
@@ -633,6 +667,7 @@ export class MidnightCarnivalApp {
       );
       // Dramatic crane sweep down from Clock Arch to Parvis spawn
       const t = clamp(this.run.introElapsed / 30, 0, 1);
+      this.camera.fov = (this.settings.fovDeg * Math.PI) / 180;
       this.camera.position.set(Math.sin(t * Math.PI) * 5, 7.5 - t * 5.9, -36 + t * 12);
       this.camera.setTarget(new Vector3(0, 2.0, 4));
       this.visuals.sync(this.gameplay, this.director.state, null, this.camera, realDt);
@@ -642,8 +677,13 @@ export class MidnightCarnivalApp {
         this.ui.invalidate();
       }
     } else if (this.run.phase === 'cinema_outro') {
-      const { finished } = this.run.stepOutro(realDt, this.input.isSkipCinemaHeld());
+      const { finished } = this.run.stepOutro(
+        realDt,
+        this.input.isSkipCinemaHeld(),
+        this.input.getSkipCinemaHeldSec(),
+      );
       const t = clamp(this.run.outroElapsed / 8, 0, 1);
+      this.camera.fov = (this.settings.fovDeg * Math.PI) / 180;
       if (this.run.outroRoute === 'portal') {
         this.camera.position.set(0, 2.4 + t * 3.2, -43 - t * 6);
         this.camera.setTarget(new Vector3(0, 3.5, -36));
@@ -655,7 +695,10 @@ export class MidnightCarnivalApp {
         this.camera.setTarget(new Vector3(0, 8, 36));
       }
       this.visuals.sync(this.gameplay, this.director.state, null, this.camera, realDt);
-      if (finished) this.ui.invalidate();
+      if (finished) {
+        this.input.clearKeys();
+        this.ui.invalidate();
+      }
     } else if (this.run.phase === 'playing') {
       if (this.flashlightOn && this.run.runElapsedSec > 0.5) {
         this.run.usedFlashlight = true;
@@ -677,7 +720,7 @@ export class MidnightCarnivalApp {
         this.quickRestartHold = 0;
       }
 
-      // Sub-step physics & gameplay cleanly so low-FPS software WebGL stays real-time without tunneling
+      // Sub-step physics, gameplay & Director AI on ONE unified simulation clock so low-FPS stays 100% synced
       const simTotal = clamp(rawFrameMs / 1000, 0.001, 0.15);
       const subSteps = Math.max(1, Math.ceil(simTotal / 0.04));
       const subDt = simTotal / subSteps;
@@ -689,13 +732,30 @@ export class MidnightCarnivalApp {
       }
       const move = this.input.sampleMoveInput();
       let steppedThisFrame = false;
+      let jumpedThisFrame = false;
+      let landedThisFrame = false;
+      let landingImpactMax = 0;
+      let exhaustedThisFrame = false;
+      let crouchToggledThisFrame = false;
+      let directorSteppedThisFrame = false;
+      const prevAi = this.director.state.aiState;
+      const heavySteps = this.run.config.modifiers.includes('heavy_steps');
 
       for (let s = 0; s < subSteps; s++) {
+        if (this.run.phase !== 'playing') break;
         const { gondolaPlayerPos } = this.gameplay.step(subDt, this.capsule.pos);
         if (gondolaPlayerPos) {
           this.capsule.pos = { ...gondolaPlayerPos };
+          this.capsule.velX = 0;
           this.capsule.velY = 0;
+          this.capsule.velZ = 0;
+          this.capsule.horizontalSpeed = 0;
           this.capsule.grounded = true;
+          this.capsule.justStepped = false;
+          this.capsule.justJumped = false;
+          this.capsule.justLanded = false;
+          this.capsule.justExhausted = false;
+          this.capsule.justCrouchToggled = false;
         } else if (this.autopilot.active) {
           this.autopilot.step(subDt, this.capsule, this.physics, this.gameplay, this.nav);
         } else {
@@ -704,8 +764,39 @@ export class MidnightCarnivalApp {
           });
         }
         if (this.capsule.justStepped) steppedThisFrame = true;
+        if (this.capsule.justJumped) jumpedThisFrame = true;
+        if (this.capsule.justLanded) {
+          landedThisFrame = true;
+          landingImpactMax = Math.max(landingImpactMax, this.capsule.landingImpact);
+        }
+        if (this.capsule.justExhausted) exhaustedThisFrame = true;
+        if (this.capsule.justCrouchToggled) crouchToggledThisFrame = true;
+
+        // Step Director AI at the exact same fixed sub-step as the player capsule
+        const subEye = getEyePosition(this.capsule);
+        this.director.step(
+          subDt,
+          this.run.runElapsedSec + (s + 1) * subDt,
+          this.capsule.pos,
+          subEye,
+          this.capsule.crouched,
+          this.capsule.inShelterId !== null,
+          this.capsule.sprinting || heavySteps,
+          this.capsule.justStepped,
+          this.flashlightOn,
+          (doorId) => Boolean(this.gameplay.doorsOpen[doorId]),
+        );
+        if (this.director.state.justStepped) directorSteppedThisFrame = true;
+        if (this.director.state.capturedPlayer) break;
       }
+
       this.capsule.justStepped = steppedThisFrame;
+      this.capsule.justJumped = jumpedThisFrame;
+      this.capsule.justLanded = landedThisFrame;
+      this.capsule.landingImpact = landingImpactMax;
+      this.capsule.justExhausted = exhaustedThisFrame;
+      this.capsule.justCrouchToggled = crouchToggledThisFrame;
+      this.director.state.justStepped = directorSteppedThisFrame;
 
       // Track secret achievement flags (detour tunnel & shelter hide)
       if (
@@ -720,11 +811,32 @@ export class MidnightCarnivalApp {
         this.run.hidInShelter = true;
       }
 
-      // Footstep SFX
+      // Tactile locomotion SFX (footsteps, jump, land, crouch cloth, stamina exhaustion)
       if (this.capsule.justStepped) {
         this.stepToggle = !this.stepToggle;
-        const surf = this.capsule.surface;
-        this.audio.play(`step_${surf}_${this.stepToggle ? 1 : 2}`, this.capsule.pos, this.physics);
+        if (this.capsule.crouched) {
+          this.audio.play('step_crouch_1', this.capsule.pos, this.physics);
+        } else if (this.capsule.sprinting && this.capsule.surface === 'asphalt') {
+          this.audio.play('step_sprint_1', this.capsule.pos, this.physics);
+        } else {
+          const surf = this.capsule.surface;
+          this.audio.play(`step_${surf}_${this.stepToggle ? 1 : 2}`, this.capsule.pos, this.physics);
+        }
+      }
+      if (this.capsule.justJumped) {
+        this.audio.play('jump_launch', this.capsule.pos, this.physics);
+      }
+      if (this.capsule.justLanded) {
+        this.audio.play('jump_land', this.capsule.pos, this.physics);
+        if (!this.settings.reducedCameraMotion) {
+          this.cameraLandingVel -= 0.72 * this.capsule.landingImpact;
+        }
+      }
+      if (this.capsule.justExhausted) {
+        this.audio.play('stamina_gasp');
+      }
+      if (this.capsule.justCrouchToggled) {
+        this.audio.play('crouch_cloth');
       }
 
       // Hold-to-interact handling (within 2.25 m)
@@ -745,7 +857,7 @@ export class MidnightCarnivalApp {
             duration: activeTarget.holdDuration,
           };
         }
-        this.gameplay.activeHold.elapsed += dt;
+        this.gameplay.activeHold.elapsed += simTotal;
         if (this.gameplay.activeHold.elapsed >= this.gameplay.activeHold.duration) {
           const tid = activeTarget.id;
           this.gameplay.activeHold = null;
@@ -755,9 +867,9 @@ export class MidnightCarnivalApp {
         this.gameplay.activeHold = null;
       }
 
-      // Step Run clock & trajectory/ghost recording
+      // Step Run clock & trajectory/ghost recording (same simTotal clock!)
       const { finalBellJustRang, timedOut } = this.run.stepPlaying(
-        dt,
+        simTotal,
         this.capsule.pos,
         this.capsule.yaw,
         this.capsule.crouched,
@@ -766,28 +878,14 @@ export class MidnightCarnivalApp {
         this.audio.play('final_bell');
         this.ui.showSubtitle('FINAL BELL — 8:00 écoulées ! Le Directeur accélère sa ronde !', 5);
       }
-      if (timedOut) {
+      if (timedOut && this.run.phase === 'playing') {
         this.input.exitPointerLock();
         this.input.enabled = false;
         this.run.triggerFailure('timeout', this.save, this.lore);
         this.ui.invalidate();
       }
 
-      // Step Director AI (active in ranked/modified/daily runs; disabled in Visite libre!)
-      const prevAi = this.director.state.aiState;
-      const eye = getEyePosition(this.capsule);
-      this.director.step(
-        dt,
-        this.run.runElapsedSec,
-        this.capsule.pos,
-        eye,
-        this.capsule.crouched,
-        this.capsule.inShelterId !== null,
-        this.capsule.sprinting || this.run.config.modifiers.includes('heavy_steps'),
-        this.capsule.justStepped,
-        this.flashlightOn,
-        (doorId) => Boolean(this.gameplay.doorsOpen[doorId]),
-      );
+      // Director spatial audio cues (heavy steps, clockwork whir, chase sting, capture)
       if (this.director.state.justStepped) {
         this.directorStepToggle = !this.directorStepToggle;
         this.audio.play(
@@ -796,31 +894,87 @@ export class MidnightCarnivalApp {
           this.physics,
         );
       }
+      this.directorWhirCooldown = Math.max(0, this.directorWhirCooldown - simTotal);
+      if (
+        this.director.state.aiState !== 'disabled' &&
+        this.director.state.distanceToPlayer < 16 &&
+        this.director.state.currentSpeed > 0.6 &&
+        this.directorWhirCooldown <= 0
+      ) {
+        this.directorWhirCooldown = this.director.state.aiState === 'chase' ? 2.4 : 4.8;
+        this.audio.play('director_gear_whir', this.director.state.pos, this.physics);
+      }
       if (prevAi !== 'chase' && this.director.state.aiState === 'chase') {
         this.audio.play('director_chase_sting');
         this.ui.showSubtitle('Le Directeur vous a repéré !', 2.5);
       }
       if (this.director.state.capturedPlayer && this.run.phase === 'playing') {
-        this.audio.play('director_alert');
+        this.audio.play('director_capture');
         this.input.exitPointerLock();
+        this.input.clearKeys();
         this.input.enabled = false;
         this.run.triggerFailure('captured', this.save, this.lore);
         this.ui.invalidate();
       }
 
-      // Update first-person camera (with subtle optional head bob respecting reducedCameraMotion)
-      const bob =
-        !this.settings.reducedCameraMotion && this.capsule.grounded && this.capsule.horizontalSpeed > 0.4
-          ? Math.sin(this.run.runElapsedSec * (this.capsule.sprinting ? 13 : 8.5)) * 0.04
-          : 0;
-      this.camera.position.set(eye.x, eye.y + bob, eye.z);
+      // Update first-person camera: smooth continuous head-bob, landing knee spring, strafe roll & sprint FOV
+      const eye = getEyePosition(this.capsule);
       const lookYaw = this.capsule.yaw + (this.input.isActionHeld('lookBehind') ? Math.PI : 0);
-      this.camera.rotation.set(this.capsule.pitch, lookYaw, 0);
+      const smoothRate = Math.min(1, simTotal * 12);
+
+      if (!this.settings.reducedCameraMotion) {
+        const movingOnGround = this.capsule.grounded && this.capsule.horizontalSpeed > 0.35;
+        if (movingOnGround) {
+          const cadence = this.capsule.sprinting ? 12.2 : this.capsule.crouched ? 6.4 : 8.8;
+          this.cameraBobPhase += simTotal * cadence;
+          const ampY = this.capsule.sprinting ? 0.044 : this.capsule.crouched ? 0.018 : 0.028;
+          const ampX = this.capsule.sprinting ? 0.022 : this.capsule.crouched ? 0.008 : 0.013;
+          const speedScale = clamp(this.capsule.horizontalSpeed / 4.5, 0.35, 1.35);
+          const targetBobY = Math.sin(this.cameraBobPhase * 2) * ampY * speedScale;
+          const targetBobX = Math.cos(this.cameraBobPhase) * ampX * speedScale;
+          this.cameraBobOffsetY += (targetBobY - this.cameraBobOffsetY) * smoothRate;
+          this.cameraBobOffsetX += (targetBobX - this.cameraBobOffsetX) * smoothRate;
+        } else {
+          this.cameraBobOffsetY += (0 - this.cameraBobOffsetY) * Math.min(1, simTotal * 10);
+          this.cameraBobOffsetX += (0 - this.cameraBobOffsetX) * Math.min(1, simTotal * 10);
+        }
+
+        // Critically-damped spring for landing knee dip
+        const springK = 140;
+        const springD = 22;
+        this.cameraLandingVel += (-springK * this.cameraLandingDip - springD * this.cameraLandingVel) * simTotal;
+        this.cameraLandingDip = clamp(this.cameraLandingDip + this.cameraLandingVel * simTotal, -0.14, 0.04);
+
+        // Subtle camera roll when strafing left/right
+        const targetRoll = !this.autopilot.active ? -move.strafe * 0.014 : 0;
+        this.cameraRoll += (targetRoll - this.cameraRoll) * Math.min(1, simTotal * 10);
+
+        // Dynamic sprint FOV kick (+4.5 deg smoothly interpolated)
+        const targetFovDeg = this.settings.fovDeg + (this.capsule.sprinting ? 4.5 : 0);
+        this.cameraDynamicFovDeg += (targetFovDeg - this.cameraDynamicFovDeg) * Math.min(1, simTotal * 8);
+      } else {
+        this.cameraBobOffsetY = 0;
+        this.cameraBobOffsetX = 0;
+        this.cameraLandingDip = 0;
+        this.cameraLandingVel = 0;
+        this.cameraRoll = 0;
+        this.cameraDynamicFovDeg = this.settings.fovDeg;
+      }
+
+      this.camera.fov = (this.cameraDynamicFovDeg * Math.PI) / 180;
+      const rightX = Math.cos(lookYaw);
+      const rightZ = -Math.sin(lookYaw);
+      this.camera.position.set(
+        eye.x + rightX * this.cameraBobOffsetX,
+        eye.y + this.cameraBobOffsetY + this.cameraLandingDip,
+        eye.z + rightZ * this.cameraBobOffsetX,
+      );
+      this.camera.rotation.set(this.capsule.pitch, lookYaw, this.cameraRoll);
 
       // Update spatial audio listener & dynamic music
       this.audio.updateListener(eye, lookYaw);
       this.audio.stepMusic(
-        dt,
+        simTotal,
         this.director.state.distanceToPlayer,
         this.director.state.aiState === 'chase',
         this.director.state.finalBellActive,
@@ -833,7 +987,7 @@ export class MidnightCarnivalApp {
         ghostSample = sampleGhostAtTime(this.run.activeGhost, this.run.runElapsedSec);
       }
 
-      this.visuals.sync(this.gameplay, this.director.state, ghostSample, this.camera, dt);
+      this.visuals.sync(this.gameplay, this.director.state, ghostSample, this.camera, simTotal);
     }
 
     this.scene.render();
