@@ -1,0 +1,30 @@
+{
+  "name": "midnight-carnival",
+  "version": "0.7.0-rc.1",
+  "private": true,
+  "type": "module",
+  "description": "Midnight Carnival — Le parc qui refuse de fermer. FPS d'horreur et de speedrun procédural.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run --exclude tests/unit/autopilot.test.ts",
+    "test:seeds": "vitest run tests/seeds/seeds.test.ts",
+    "test:smoke": "playwright test tests/e2e/smoke.spec.ts",
+    "test:e2e": "playwright test tests/e2e/park.spec.ts tests/e2e/testroom.spec.ts",
+    "test:perf": "playwright test tests/e2e/perf.spec.ts",
+    "check": "npm run typecheck && npm run build && npm test && npm run test:seeds && npm run test:smoke"
+  },
+  "dependencies": {
+    "@babylonjs/core": "9.30.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.1",
+    "@types/node": "^22.10.0",
+    "typescript": "6.0.2",
+    "vite": "8.3.4",
+    "vitest": "4.1.11"
+  }
+}
